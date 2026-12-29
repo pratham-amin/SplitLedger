@@ -5,6 +5,12 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import pool from "./config/database.js";
 import authRoutes from "./routes/auth.routes.js";
+import groupRoutes from "./routes/group.route.js";
+import expenseRoutes from "./routes/expense.route.js";
+import balanceRoutes from "./routes/balance.route.js";
+import settlementRoutes from "./routes/settlement.route.js";
+import budgetRoutes from "./routes/budget.route.js";
+import categoryRoutes from "./routes/category.route.js";
 
 const app = express();
 
@@ -21,6 +27,12 @@ app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use("/api/auth", authRoutes);
+app.use("/api/groups", groupRoutes);
+app.use("/api/expenses", expenseRoutes);
+app.use("/api/balances",balanceRoutes);
+app.use("/api/settlements", settlementRoutes);
+app.use("/api/budgets", budgetRoutes);
+app.use("/api/categories", categoryRoutes);
 
 // Basic health check
 app.get("/api/health", (_req, res) => {

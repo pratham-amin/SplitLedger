@@ -5,7 +5,7 @@ import jwt from "jsonwebtoken";
 export interface AuthenticatedRequest extends Request {
   user?: {
     id: string;
-    email: string;
+    email?: string;
   };
 }
 
@@ -15,14 +15,13 @@ interface JwtPayload {
 }
 
 export function authenticate(
-  req: AuthenticatedRequest,
+  req: Request,
   res: Response,
   next: NextFunction
 ): void {
-  const token = req.cookies?.jobtrackr_token;
+  const authReq = req as AuthenticatedRequest;
 
-  // Use a SplitLedger-specific cookie name.
-  const authToken = req.cookies?.splitledger_token ?? token;
+  const authToken = authReq.cookies?.splitledger_token;
 
   if (!authToken) {
     res.status(401).json({
@@ -57,7 +56,7 @@ export function authenticate(
       return;
     }
 
-    req.user = {
+    authReq.user = {
       id: decoded.sub,
       email: decoded.email,
     };
