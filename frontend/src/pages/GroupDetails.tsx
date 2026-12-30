@@ -13,6 +13,9 @@ import {
   Mail,
   Clock,
   X,
+  Tag,
+Plus,
+Pencil,
 } from "lucide-react";
 import { apiRequest } from "../lib/api";
 
@@ -162,6 +165,20 @@ const [expenseDate, setExpenseDate] = useState(
   new Date().toISOString().slice(0, 10)
 );
 
+const [showCategoryForm, setShowCategoryForm] = useState(false);
+const [categoryName, setCategoryName] = useState("");
+const [submittingCategory, setSubmittingCategory] = useState(false);
+const [categoryError, setCategoryError] = useState("");
+const [categorySuccess, setCategorySuccess] = useState("");
+
+const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+const [editingCategoryName, setEditingCategoryName] = useState("");
+const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
+
+const [selectedExpense, setSelectedExpense] = useState<ExpenseDetailsResponse["expense"] | null>(null);
+const [loadingExpenseDetails, setLoadingExpenseDetails] = useState(false);
+const [expenseDetailsError, setExpenseDetailsError] = useState("");
+
 const [splitMethod, setSplitMethod] = useState<
   "equal" | "percentage" | "exact"
 >("equal");
@@ -170,6 +187,9 @@ const [selectedParticipants, setSelectedParticipants] = useState<string[]>([]);
 const [participantValues, setParticipantValues] = useState<
   Record<string, string>
 >({});
+
+const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
+const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
 
 const openExpenseForm = () => {
   setExpenseDescription("");
@@ -184,6 +204,76 @@ const openExpenseForm = () => {
 
   setExpenseError("");
   setShowExpenseForm(true);
+};
+
+const handleEditExpense = async (expenseId: string) => {
+  if (!groupId) return;
+
+  try {
+    setExpenseError("");
+
+    const response = await apiRequest<ExpenseDetailsResponse>(
+      `/expenses/${groupId}/${expenseId}`
+    );
+
+    const expense = response.expense;
+
+    setEditingExpenseId(expense.id);
+    setExpenseDescription(expense.description);
+    setExpenseAmount((Number(expense.amount_cents) / 100).toFixed(2));
+    setExpensePaidBy(expense.paid_by);
+    setExpenseCategory(expense.category_id);
+    setExpenseDate(expense.expense_date.slice(0, 10));
+    setSplitMethod(expense.split_method);
+
+    setSelectedParticipants(
+      expense.splits.map((split) => split.user_id)
+    );
+
+    setParticipantValues(
+      Object.fromEntries(
+        expense.splits.map((split) => [
+          split.user_id,
+          expense.split_method === "exact"
+            ? (Number(split.share_cents) / 100).toFixed(2)
+            : "",
+        ])
+      )
+    );
+
+    setShowExpenseForm(true);
+  } catch (err) {
+    setExpenseError(
+      err instanceof Error ? err.message : "Unable to load expense for editing."
+    );
+  }
+};
+
+const handleDeleteExpense = async (expenseId: string) => {
+  if (!groupId || deletingExpenseId) return;
+
+  const confirmed = window.confirm(
+    "Are you sure you want to delete this expense? This action cannot be undone."
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setDeletingExpenseId(expenseId);
+    setExpenseError("");
+
+    await apiRequest(`/expenses/${groupId}/${expenseId}`, {
+      method: "DELETE",
+    });
+
+    await fetchExpenses();
+  } catch (err) {
+    setExpenseError(
+      err instanceof Error ? err.message : "Unable to delete expense."
+    );
+  } finally {
+    setDeletingExpenseId(null);
+  }
 };
 
 const toggleParticipant = (userId: string) => {
@@ -298,6 +388,97 @@ const handleCreateExpense = async (event: FormEvent<HTMLFormElement>) => {
   } catch (err) {
     setExpenseError(
       err instanceof Error ? err.message : "Unable to create expense."
+    );
+  } finally {
+    setSubmittingExpense(false);
+  }
+};
+
+const handleUpdateExpense = async (
+  event: FormEvent<HTMLFormElement>
+) => {
+  event.preventDefault();
+
+  if (!groupId || !editingExpenseId || submittingExpense) return;
+
+  const amount = Number(expenseAmount);
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    setExpenseError("Enter a valid expense amount.");
+    return;
+  }
+
+  if (!selectedParticipants.length) {
+    setExpenseError("Select at least one participant.");
+    return;
+  }
+
+  if (!expensePaidBy || !expenseCategory) {
+    setExpenseError("Select a payer and category.");
+    return;
+  }
+
+  const amountCents = Math.round(amount * 100);
+
+  const participants = selectedParticipants.map((userId) => {
+    const value = participantValues[userId];
+
+    if (splitMethod === "percentage") {
+      return { userId, percentage: Number(value) };
+    }
+
+    if (splitMethod === "exact") {
+      return {
+        userId,
+        shareCents: Math.round(Number(value) * 100),
+      };
+    }
+
+    return { userId };
+  });
+
+  if (
+    splitMethod !== "equal" &&
+    participants.some((participant) =>
+      splitMethod === "percentage"
+        ? !("percentage" in participant) ||
+          typeof participant.percentage !== "number" ||
+          !Number.isFinite(participant.percentage) ||
+          participant.percentage <= 0
+        : !("shareCents" in participant) ||
+          typeof participant.shareCents !== "number" ||
+          !Number.isInteger(participant.shareCents) ||
+          participant.shareCents <= 0
+    )
+  ) {
+    setExpenseError("Enter a valid value for every selected participant.");
+    return;
+  }
+
+  try {
+    setSubmittingExpense(true);
+    setExpenseError("");
+
+    await apiRequest(`/expenses/${groupId}/${editingExpenseId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        description: expenseDescription.trim(),
+        amountCents,
+        paidBy: expensePaidBy,
+        categoryId: expenseCategory,
+        expenseDate,
+        splitMethod,
+        participants,
+      }),
+    });
+
+    setShowExpenseForm(false);
+    setEditingExpenseId(null);
+    setSuccess("");
+    await fetchExpenses();
+  } catch (err) {
+    setExpenseError(
+      err instanceof Error ? err.message : "Unable to update expense."
     );
   } finally {
     setSubmittingExpense(false);
@@ -471,6 +652,138 @@ useEffect(() => {
       setCreatingInvitation(false);
     }
   };
+
+  const handleCreateCategory = async (
+  event: FormEvent<HTMLFormElement>
+) => {
+  event.preventDefault();
+
+  if (!groupId || submittingCategory) return;
+
+  const name = categoryName.trim();
+
+  if (name.length < 2 || name.length > 50) {
+    setCategoryError("Category name must be between 2 and 50 characters.");
+    return;
+  }
+
+  try {
+    setSubmittingCategory(true);
+    setCategoryError("");
+    setCategorySuccess("");
+
+    await apiRequest(`/categories/${groupId}`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+
+    setCategoryName("");
+    setShowCategoryForm(false);
+    setCategorySuccess("Category created successfully.");
+
+    await fetchCategories();
+  } catch (err) {
+    setCategoryError(
+      err instanceof Error ? err.message : "Unable to create category."
+    );
+  } finally {
+    setSubmittingCategory(false);
+  }
+};
+
+const handleUpdateCategory = async (
+  event: FormEvent<HTMLFormElement>
+) => {
+  event.preventDefault();
+
+  if (!groupId || !editingCategoryId) return;
+
+  const name = editingCategoryName.trim();
+
+  if (name.length < 2 || name.length > 50) {
+    setCategoryError("Category name must be between 2 and 50 characters.");
+    return;
+  }
+
+  try {
+    setSubmittingCategory(true);
+    setCategoryError("");
+    setCategorySuccess("");
+
+    await apiRequest(`/categories/${groupId}/${editingCategoryId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    });
+
+    setEditingCategoryId(null);
+    setEditingCategoryName("");
+    setCategorySuccess("Category updated successfully.");
+
+    await fetchCategories();
+  } catch (err) {
+    setCategoryError(
+      err instanceof Error ? err.message : "Unable to update category."
+    );
+  } finally {
+    setSubmittingCategory(false);
+  }
+};
+
+const handleDeleteCategory = async (categoryId: string) => {
+  if (!groupId || deletingCategoryId) return;
+
+  const confirmed = window.confirm(
+    "Are you sure you want to delete this category? This action cannot be undone."
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setDeletingCategoryId(categoryId);
+    setCategoryError("");
+    setCategorySuccess("");
+
+    await apiRequest(`/categories/${groupId}/${categoryId}`, {
+      method: "DELETE",
+    });
+
+    setCategorySuccess("Category deleted successfully.");
+
+    await fetchCategories();
+  } catch (err) {
+    setCategoryError(
+      err instanceof Error
+        ? err.message
+        : "Unable to delete category. It may be in use."
+    );
+  } finally {
+    setDeletingCategoryId(null);
+  }
+};
+
+const handleViewExpense = async (expenseId: string) => {
+  if (!groupId) return;
+
+  try {
+    setLoadingExpenseDetails(true);
+    setExpenseDetailsError("");
+    setSelectedExpense(null);
+
+    const response = await apiRequest<ExpenseDetailsResponse>(
+      `/expenses/${groupId}/${expenseId}`
+    );
+
+    setSelectedExpense(response.expense);
+  } catch (err) {
+    setExpenseDetailsError(
+      err instanceof Error
+        ? err.message
+        : "Unable to load expense details."
+    );
+  } finally {
+    setLoadingExpenseDetails(false);
+  }
+};
 
   const handleRevokeInvitation = async (invitationId: string) => {
     if (!groupId) return;
@@ -725,7 +1038,164 @@ useEffect(() => {
           </section>
         )}
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+        {/* Category Management */}
+          <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="mb-5 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="rounded-xl bg-indigo-50 p-3 text-indigo-600">
+                  <Tag size={20} />
+                </div>
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900">
+                    Categories
+                  </h2>
+                  <p className="text-sm text-slate-500">
+                    Organise your group's expenses.
+                  </p>
+                </div>
+              </div>
+
+              {group?.role === "owner" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategoryError("");
+                    setCategorySuccess("");
+                    setShowCategoryForm((previous) => !previous);
+                  }}
+                  className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+                >
+                  <Plus size={16} />
+                  Add Category
+                </button>
+              )}
+            </div>
+
+            {categoryError && (
+              <p className="mb-4 text-sm text-red-600">{categoryError}</p>
+            )}
+
+            {categorySuccess && (
+              <p className="mb-4 text-sm text-green-600">{categorySuccess}</p>
+            )}
+
+            {showCategoryForm && group?.role === "owner" && (
+              <form
+                onSubmit={handleCreateCategory}
+                className="mb-5 flex flex-col gap-3 sm:flex-row"
+              >
+                <input
+                  type="text"
+                  value={categoryName}
+                  onChange={(event) => setCategoryName(event.target.value)}
+                  placeholder="e.g. Groceries"
+                  maxLength={50}
+                  required
+                  className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+
+                <button
+                  type="submit"
+                  disabled={submittingCategory}
+                  className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {submittingCategory ? "Creating..." : "Create"}
+                </button>
+              </form>
+            )}
+
+            {loadingCategories ? (
+              <p className="text-sm text-slate-500">Loading categories...</p>
+            ) : categories.length === 0 ? (
+              <p className="text-sm text-slate-500">
+                No categories yet. Create your first category.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {categories.map((category) => (
+                  <div
+                    key={category.id}
+                    className="flex flex-wrap items-center gap-2 rounded-5xl bg-slate-100 px-3 py-2 text-sm text-slate-700"
+                  >
+                    {editingCategoryId === category.id ? (
+                      <form
+                        onSubmit={handleUpdateCategory}
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={editingCategoryName}
+                          onChange={(event) => setEditingCategoryName(event.target.value)}
+                          maxLength={50}
+                          required
+                          className="w-36 rounded-lg border border-slate-300 bg-white px-2 py-1 outline-none focus:border-indigo-500"
+                        />
+
+                        <button
+                          type="submit"
+                          disabled={submittingCategory}
+                          className="text-xs font-semibold text-green-600 hover:text-green-700 disabled:opacity-50"
+                        >
+                          Save
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCategoryId(null);
+                            setEditingCategoryName("");
+                          }}
+                          className="text-xs text-slate-500 hover:text-slate-700"
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <Tag size={14} className="text-indigo-500" />
+
+                        <span>{category.name}</span>
+
+                        <span className="text-xs text-slate-400">
+                          {category.expenseCount}
+                        </span>
+
+                        {group?.role === "owner" && (
+                          <>
+                            <button
+                              type="button"
+                              title="Edit category"
+                              onClick={() => {
+                                setEditingCategoryId(category.id);
+                                setEditingCategoryName(category.name);
+                                setCategoryError("");
+                                setCategorySuccess("");
+                              }}
+                              className="ml-1 text-slate-500 hover:text-indigo-600"
+                            >
+                              <Pencil size={14} />
+                            </button>
+
+                            <button
+                              type="button"
+                              title="Delete category"
+                              disabled={deletingCategoryId === category.id}
+                              onClick={() => void handleDeleteCategory(category.id)}
+                              className="text-slate-500 hover:text-red-600 disabled:opacity-50"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+        <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-xl font-bold text-slate-900 dark:text-white">
@@ -841,12 +1311,47 @@ useEffect(() => {
                     </div>
                   </div>
 
-                  <p className="whitespace-nowrap text-lg font-bold text-slate-900 dark:text-white">
-                    {new Intl.NumberFormat(undefined, {
-                      style: "currency",
-                      currency: group?.currency ?? "AUD",
-                    }).format(Number(expense.amount_cents) / 100)}
-                  </p>
+                  <div className="flex items-center justify-between gap-4 sm:justify-end">
+                    
+
+                    <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                      <p className="whitespace-nowrap text-lg font-bold text-slate-900 dark:text-white">
+                        {new Intl.NumberFormat(undefined, {
+                          style: "currency",
+                          currency: group?.currency ?? "AUD",
+                        }).format(Number(expense.amount_cents) / 100)}
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleViewExpense(expense.id)}
+                        className="rounded-lg border border-indigo-200 px-3 py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-400"
+                      >
+                        View
+                      </button>
+
+                      {(group?.role === "owner" || group?.role === "member") && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleEditExpense(expense.id)}
+                            className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                          >
+                            Edit
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={deletingExpenseId === expense.id}
+                            onClick={() => void handleDeleteExpense(expense.id)}
+                            className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900"
+                          >
+                            {deletingExpenseId === expense.id ? "Deleting..." : "Delete"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
                 </div>
               ))
             )}
@@ -1032,7 +1537,10 @@ useEffect(() => {
             </div>
 
             <div className="p-6">
-              <form onSubmit={handleCreateExpense} className="space-y-5">
+              <form
+                  onSubmit={editingExpenseId ? handleUpdateExpense : handleCreateExpense}
+                  className="space-y-5"
+                >
                 <div>
                   <label className="mb-2 block text-sm font-semibold text-slate-700">
                     Expense description
@@ -1268,6 +1776,154 @@ useEffect(() => {
           </div>
         </div>
       )}
+
+      {(selectedExpense || loadingExpenseDetails || expenseDetailsError) && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4">
+              <div className="my-auto w-full max-w-xl rounded-2xl bg-white shadow-2xl dark:bg-slate-900">
+                <div className="flex items-center justify-between border-b border-slate-200 px-6 py-5 dark:border-slate-700">
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                      Expense Details
+                    </h2>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
+                      Complete expense and split information
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedExpense(null);
+                      setExpenseDetailsError("");
+                    }}
+                    className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+
+                <div className="p-6">
+                  {loadingExpenseDetails ? (
+                    <p className="py-8 text-center text-slate-500">
+                      Loading expense details...
+                    </p>
+                  ) : expenseDetailsError ? (
+                    <p className="rounded-xl bg-red-50 p-4 text-sm text-red-600">
+                      {expenseDetailsError}
+                    </p>
+                  ) : selectedExpense ? (
+                    <div className="space-y-5">
+                      <div>
+                        <p className="text-sm text-slate-500 dark:text-slate-400">
+                          Description
+                        </p>
+                        <h3 className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                          {selectedExpense.description}
+                        </h3>
+                      </div>
+
+                      <div className="rounded-xl bg-indigo-50 p-4 dark:bg-indigo-950/40">
+                        <p className="text-sm text-indigo-600 dark:text-indigo-400">
+                          Total amount
+                        </p>
+                        <p className="mt-1 text-2xl font-bold text-indigo-700 dark:text-indigo-300">
+                          {new Intl.NumberFormat(undefined, {
+                            style: "currency",
+                            currency: group?.currency ?? "AUD",
+                          }).format(Number(selectedExpense.amount_cents) / 100)}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Paid by
+                          </p>
+                          <p className="mt-1 font-medium text-slate-900 dark:text-white">
+                            {selectedExpense.payer_name}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Category
+                          </p>
+                          <p className="mt-1 font-medium text-slate-900 dark:text-white">
+                            {selectedExpense.category_name}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Date
+                          </p>
+                          <p className="mt-1 font-medium text-slate-900 dark:text-white">
+                            {new Date(
+                              `${selectedExpense.expense_date.slice(0, 10)}T00:00:00`
+                            ).toLocaleDateString()}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Split method
+                          </p>
+                          <p className="mt-1 font-medium capitalize text-slate-900 dark:text-white">
+                            {selectedExpense.split_method}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div>
+                        <h3 className="mb-3 font-semibold text-slate-900 dark:text-white">
+                          Participant Shares
+                        </h3>
+
+                        <div className="space-y-2">
+                          {selectedExpense.splits.map((split) => (
+                            <div
+                              key={split.user_id}
+                              className="flex items-center justify-between rounded-xl border border-slate-200 p-3 dark:border-slate-700"
+                            >
+                              <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                                {split.user_name}
+                              </span>
+
+                              <span className="font-semibold text-slate-900 dark:text-white">
+                                {new Intl.NumberFormat(undefined, {
+                                  style: "currency",
+                                  currency: group?.currency ?? "AUD",
+                                }).format(Number(split.share_cents) / 100)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between border-t border-slate-200 pt-4 dark:border-slate-700">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          Total split
+                        </span>
+
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {new Intl.NumberFormat(undefined, {
+                            style: "currency",
+                            currency: group?.currency ?? "AUD",
+                          }).format(
+                            selectedExpense.splits.reduce(
+                              (total, split) =>
+                                total + Number(split.share_cents),
+                              0
+                            ) / 100
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          )}
 
       </main>
     </div>
