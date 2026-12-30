@@ -13,6 +13,9 @@ import { updateMemberRoleController } from "../controllers/group.controller.js";
 import { removeGroupMemberController } from "../controllers/group.controller.js";
 import { getGroupInvitationsController } from "../controllers/invitation.controller.js";
 import { revokeInvitationController } from "../controllers/invitation.controller.js";
+import { getMyInvitationsController } from "../controllers/invitation.controller.js";
+import { acceptMyInvitationController } from "../controllers/invitation.controller.js";
+import { declineMyInvitationController } from "../controllers/invitation.controller.js";
 
 const router = Router();
 
@@ -54,6 +57,18 @@ router.get(
   "/:groupId/invitations",
   requireGroupRole("owner"),
   getGroupInvitationsController
+);
+
+router.get("/invitations/mine", getMyInvitationsController);
+
+router.post(
+  "/invitations/:invitationId/accept",
+  acceptMyInvitationController
+);
+
+router.post(
+  "/invitations/:invitationId/decline",
+  declineMyInvitationController
 );
 
 router.delete(

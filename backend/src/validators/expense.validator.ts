@@ -25,7 +25,14 @@ export const createExpenseSchema = z.object({
 
   participants: z.array(
     participantSchema.extend({
-      percentage: z.number().positive().max(100).optional(),
+      percentage: z.number()
+      .positive()
+      .max(100)
+      .refine(
+        (value) => Number.isFinite(value),
+        "Percentage must be a valid number."
+      )
+      .optional(),
       shareCents: z.number().int().positive().optional(),
     })
   )
@@ -80,13 +87,27 @@ export const createExpenseSchema = z.object({
       }
     });
 
-    if (Math.abs(totalPercentage - 100) > 0.001) {
+    if (Math.abs(totalPercentage - 100) > 0.00000001) {
       ctx.addIssue({
         code: "custom",
         message: "Participant percentages must total exactly 100%.",
         path: ["participants"],
       });
     }
+
+      data.participants.forEach((participant, index) => {
+      if (
+        participant.percentage !== undefined &&
+        Math.floor((data.amountCents * participant.percentage) / 100) === 0
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message: "This participant's percentage must allocate at least one cent.",
+          path: ["participants", index, "percentage"],
+        });
+      }
+    });
+    
   }
 
   if (data.splitMethod === "exact") {

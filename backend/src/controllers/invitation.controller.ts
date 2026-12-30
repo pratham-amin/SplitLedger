@@ -9,6 +9,9 @@ import {
   getGroupInvitations,
   revokeInvitation,
 } from "../services/invitation.service.js";
+import { getMyInvitations } from "../services/invitation.service.js";
+import { acceptInvitationById } from "../services/invitation.service.js";
+import { declineInvitation } from "../services/invitation.service.js";
 
 export async function createInvitationController(
   req: AuthenticatedRequest,
@@ -299,6 +302,162 @@ export async function revokeInvitationController(
     res.status(500).json({
       success: false,
       message: "Unable to revoke invitation.",
+    });
+  }
+}
+
+
+export async function getMyInvitationsController(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({
+      success: false,
+      message: "Authentication required.",
+    });
+    return;
+  }
+
+  try {
+    const invitations = await getMyInvitations(req.user.id);
+
+    res.status(200).json({
+      success: true,
+      invitations,
+    });
+  } catch (error) {
+    console.error("Fetch my invitations error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve your invitations.",
+    });
+  }
+}
+
+
+export async function acceptMyInvitationController(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({
+      success: false,
+      message: "Authentication required.",
+    });
+    return;
+  }
+
+  const invitationId = req.params.invitationId;
+
+  if (typeof invitationId !== "string") {
+    res.status(400).json({
+      success: false,
+      message: "Invalid invitation ID.",
+    });
+    return;
+  }
+
+  try {
+    const group = await acceptInvitationById(
+      invitationId,
+      req.user.id
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "Invitation accepted successfully.",
+      group,
+    });
+  } catch (error) {
+    const errorCode = error instanceof Error ? error.message : "";
+
+    const errors: Record<string, { status: number; message: string }> = {
+      INVITATION_NOT_FOUND: { status: 404, message: "Invitation not found." },
+      INVITATION_NOT_PENDING: { status: 409, message: "Invitation is no longer pending." },
+      INVITATION_EXPIRED: { status: 410, message: "Invitation has expired." },
+      INVITATION_EMAIL_MISMATCH: { status: 403, message: "This invitation belongs to another email address." },
+      USER_NOT_FOUND: { status: 404, message: "User account not found." },
+    };
+
+    const knownError = errors[errorCode];
+
+    if (knownError) {
+      res.status(knownError.status).json({
+        success: false,
+        message: knownError.message,
+      });
+      return;
+    }
+
+    console.error("Accept invitation error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to accept invitation.",
+    });
+  }
+}
+
+export async function declineMyInvitationController(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({
+      success: false,
+      message: "Authentication required.",
+    });
+    return;
+  }
+
+  const invitationId = req.params.invitationId;
+
+  if (typeof invitationId !== "string") {
+    res.status(400).json({
+      success: false,
+      message: "Invalid invitation ID.",
+    });
+    return;
+  }
+
+  try {
+    const invitation = await declineInvitation(
+      invitationId,
+      req.user.id
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "Invitation declined successfully.",
+      invitation,
+    });
+  } catch (error) {
+    const errorCode = error instanceof Error ? error.message : "";
+
+    const errors: Record<string, { status: number; message: string }> = {
+      INVITATION_NOT_FOUND: { status: 404, message: "Invitation not found." },
+      INVITATION_NOT_PENDING: { status: 409, message: "Invitation is no longer pending." },
+      INVITATION_EMAIL_MISMATCH: { status: 403, message: "This invitation belongs to another email address." },
+      USER_NOT_FOUND: { status: 404, message: "User account not found." },
+    };
+
+    const knownError = errors[errorCode];
+
+    if (knownError) {
+      res.status(knownError.status).json({
+        success: false,
+        message: knownError.message,
+      });
+      return;
+    }
+
+    console.error("Decline invitation error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to decline invitation.",
     });
   }
 }

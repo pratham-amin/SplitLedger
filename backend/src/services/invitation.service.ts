@@ -401,3 +401,218 @@ export async function revokeInvitation(
     client.release();
   }
 }
+
+
+export async function getMyInvitations(userId: string) {
+  const result = await pool.query(
+    `SELECT
+       gi.id,
+       gi.group_id,
+       g.name AS group_name,
+       gi.email,
+       gi.role,
+       gi.expires_at,
+       gi.created_at,
+       u.name AS invited_by_name
+     FROM group_invitations gi
+     INNER JOIN groups g ON g.id = gi.group_id
+     INNER JOIN users u ON u.id = gi.invited_by
+     INNER JOIN users invited_user
+       ON LOWER(invited_user.email) = LOWER(gi.email)
+     WHERE invited_user.id = $1
+       AND gi.status = 'pending'
+       AND gi.expires_at > NOW()
+     ORDER BY gi.created_at DESC`,
+    [userId]
+  );
+
+  return result.rows;
+}
+
+
+
+export async function acceptInvitationById(
+  invitationId: string,
+  userId: string
+) {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const invitationResult = await client.query(
+      `SELECT
+         gi.id,
+         gi.group_id,
+         gi.email,
+         gi.role,
+         gi.status,
+         gi.expires_at,
+         g.name AS group_name
+       FROM group_invitations gi
+       INNER JOIN groups g ON g.id = gi.group_id
+       WHERE gi.id = $1
+       FOR UPDATE OF gi`,
+      [invitationId]
+    );
+
+    const invitation = invitationResult.rows[0];
+
+    if (!invitation) {
+      throw new Error("INVITATION_NOT_FOUND");
+    }
+
+    if (invitation.status !== "pending") {
+      throw new Error("INVITATION_NOT_PENDING");
+    }
+
+    if (new Date(invitation.expires_at).getTime() <= Date.now()) {
+      throw new Error("INVITATION_EXPIRED");
+    }
+
+    const userResult = await client.query(
+      `SELECT id, email
+       FROM users
+       WHERE id = $1`,
+      [userId]
+    );
+
+    const user = userResult.rows[0];
+
+    if (!user) {
+      throw new Error("USER_NOT_FOUND");
+    }
+
+    if (user.email.toLowerCase() !== invitation.email.toLowerCase()) {
+      throw new Error("INVITATION_EMAIL_MISMATCH");
+    }
+
+    await client.query(
+      `INSERT INTO group_members (
+         group_id, user_id, role, status, joined_at, removed_at
+       )
+       VALUES ($1, $2, $3, 'active', NOW(), NULL)
+       ON CONFLICT (group_id, user_id)
+       DO UPDATE SET
+         role = EXCLUDED.role,
+         status = 'active',
+         joined_at = NOW(),
+         removed_at = NULL`,
+      [invitation.group_id, userId, invitation.role]
+    );
+
+    await client.query(
+      `UPDATE group_invitations
+       SET status = 'accepted', accepted_at = NOW()
+       WHERE id = $1`,
+      [invitation.id]
+    );
+
+    await client.query(
+      `INSERT INTO audit_log (
+         group_id, user_id, action, entity, entity_id, details
+       )
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        invitation.group_id,
+        userId,
+        "GROUP_INVITATION_ACCEPTED",
+        "group_invitation",
+        invitation.id,
+        JSON.stringify({
+          email: invitation.email,
+          role: invitation.role,
+        }),
+      ]
+    );
+
+    await client.query("COMMIT");
+
+    return {
+      groupId: invitation.group_id,
+      groupName: invitation.group_name,
+      role: invitation.role,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+
+export async function declineInvitation(
+  invitationId: string,
+  userId: string
+) {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const result = await client.query(
+      `SELECT gi.id, gi.group_id, gi.email, gi.status
+       FROM group_invitations gi
+       WHERE gi.id = $1
+       FOR UPDATE`,
+      [invitationId]
+    );
+
+    const invitation = result.rows[0];
+
+    if (!invitation) {
+      throw new Error("INVITATION_NOT_FOUND");
+    }
+
+    if (invitation.status !== "pending") {
+      throw new Error("INVITATION_NOT_PENDING");
+    }
+
+    const userResult = await client.query(
+      `SELECT email FROM users WHERE id = $1`,
+      [userId]
+    );
+
+    const user = userResult.rows[0];
+
+    if (!user) {
+      throw new Error("USER_NOT_FOUND");
+    }
+
+    if (user.email.toLowerCase() !== invitation.email.toLowerCase()) {
+      throw new Error("INVITATION_EMAIL_MISMATCH");
+    }
+
+    await client.query(
+      `UPDATE group_invitations
+       SET status = 'revoked'
+       WHERE id = $1`,
+      [invitationId]
+    );
+
+    await client.query(
+      `INSERT INTO audit_log (
+         group_id, user_id, action, entity, entity_id, details
+       )
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        invitation.group_id,
+        userId,
+        "GROUP_INVITATION_DECLINED",
+        "group_invitation",
+        invitationId,
+        JSON.stringify({ email: invitation.email }),
+      ]
+    );
+
+    await client.query("COMMIT");
+
+    return { id: invitationId, status: "declined" };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}

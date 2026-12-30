@@ -1,15 +1,17 @@
 
 import type { Response } from "express";
 import type { AuthenticatedRequest } from "../middleware/auth.middleware.js";
-import { createExpense } from "../services/expense.service.js";
-import { createExpenseSchema } from "../validators/expense.validator.js";
+
 import {
+  createExpense,
   getGroupExpenses,
   getExpenseById,
+  updateExpense,
+  deleteExpense,
 } from "../services/expense.service.js";
+
+import { createExpenseSchema } from "../validators/expense.validator.js";
 import { z } from "zod";
-import { updateExpense } from "../services/expense.service.js";
-import { deleteExpense } from "../services/expense.service.js";
 
 
 export async function createExpenseController(
@@ -36,6 +38,19 @@ export async function createExpenseController(
 
   const validation = createExpenseSchema.safeParse(req.body);
 
+  const idempotencyKey = req.get("Idempotency-Key");
+
+  if (
+    idempotencyKey !== undefined &&
+    !z.string().uuid().safeParse(idempotencyKey).success
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "Invalid idempotency key. A valid UUID is required.",
+    });
+    return;
+  }
+
   if (!validation.success) {
     res.status(400).json({
       success: false,
@@ -49,14 +64,18 @@ export async function createExpenseController(
     const expense = await createExpense(
       groupId,
       req.user.id,
-      validation.data
+      validation.data,
+      idempotencyKey
     );
 
-    res.status(201).json({
-      success: true,
-      message: "Expense created successfully.",
-      expense,
-    });
+    res.status(expense.idempotentReplay ? 200 : 201).json({
+    success: true,
+    message: expense.idempotentReplay
+      ? "This expense was already created."
+      : "Expense created successfully.",
+    expense,
+    idempotentReplay: expense.idempotentReplay,
+  });
   } catch (error) {
     const errorCode = error instanceof Error ? error.message : "";
 
@@ -235,10 +254,15 @@ export const updateExpenseController = async (
   try {
     const { groupId, expenseId } = req.params;
 
-    if (typeof groupId !== "string" || typeof expenseId !== "string") {
+    if (
+      typeof groupId !== "string" ||
+      typeof expenseId !== "string" ||
+      !z.string().uuid().safeParse(groupId).success ||
+      !z.string().uuid().safeParse(expenseId).success
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Group ID and expense ID are required.",
+        message: "Invalid group or expense ID.",
       });
     }
 
@@ -281,11 +305,12 @@ export const updateExpenseController = async (
       EXPENSE_NOT_FOUND: 404,
       EXPENSE_PERMISSION_DENIED: 403,
       INVALID_GROUP_MEMBER: 400,
-      CATEGORY_NOT_FOUND: 404,
+      CATEGORY_NOT_FOUND: 400,
       INVALID_EXACT_SPLIT: 400,
+      INVALID_EXACT_SPLIT_TOTAL: 400,
       INVALID_PERCENTAGE_SPLIT: 400,
       INVALID_PERCENTAGE_ALLOCATION: 400,
-      AMOUNT_TOO_SMALL_FOR_SPLIT: 400,
+      AMOUNT_TOO_SMALL_FOR_EQUAL_SPLIT: 400,
     };
 
     return res.status(statusMap[message] ?? 500).json({
@@ -303,10 +328,15 @@ export const deleteExpenseController = async (
   try {
     const { groupId, expenseId } = req.params;
 
-    if (typeof groupId !== "string" || typeof expenseId !== "string") {
+    if (
+      typeof groupId !== "string" ||
+      typeof expenseId !== "string" ||
+      !z.string().uuid().safeParse(groupId).success ||
+      !z.string().uuid().safeParse(expenseId).success
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Group ID and expense ID are required.",
+        message: "Invalid group or expense ID.",
       });
     }
 

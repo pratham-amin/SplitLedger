@@ -88,6 +88,15 @@ function calculateSplits(input: CreateExpenseInput): ExpenseSplit[] {
 
   let remaining = input.amountCents - allocated;
 
+  // Each participant can receive at most one additional cent
+  // using the largest-remainder allocation method.
+  if (
+    remaining < 0 ||
+    remaining > allocations.length
+  ) {
+    throw new Error("INVALID_PERCENTAGE_ALLOCATION");
+  }
+
   const remainderOrder = [...allocations].sort(
     (a, b) =>
       b.fractionalRemainder - a.fractionalRemainder ||
@@ -98,7 +107,6 @@ function calculateSplits(input: CreateExpenseInput): ExpenseSplit[] {
     remainderOrder[index]!.shareCents += 1;
   }
 
-  remaining = 0;
 
   const splits = allocations.map((allocation) => ({
     userId: allocation.userId,
@@ -122,7 +130,8 @@ function calculateSplits(input: CreateExpenseInput): ExpenseSplit[] {
 export async function createExpense(
   groupId: string,
   createdBy: string,
-  input: CreateExpenseInput
+  input: CreateExpenseInput,
+  idempotencyKey?: string
 ) {
   const client = await pool.connect();
 
@@ -138,6 +147,42 @@ export async function createExpense(
     if (groupResult.rows.length === 0) {
       throw new Error("GROUP_NOT_FOUND");
     }
+
+    // Return the original expense if this request was already processed.
+      if (idempotencyKey) {
+        const existingResult = await client.query(
+          `SELECT *
+          FROM expenses
+          WHERE group_id = $1
+            AND created_by = $2
+            AND idempotency_key = $3`,
+          [groupId, createdBy, idempotencyKey]
+        );
+
+        if (existingResult.rows.length > 0) {
+          const existingExpense = existingResult.rows[0];
+
+          const existingSplits = await client.query(
+            `SELECT user_id, share_cents
+            FROM expense_splits
+            WHERE expense_id = $1
+              AND group_id = $2`,
+            [existingExpense.id, groupId]
+          );
+
+          await client.query("COMMIT");
+
+          return {
+            ...existingExpense,
+            amount_cents: Number(existingExpense.amount_cents),
+            splits: existingSplits.rows.map((split) => ({
+              userId: split.user_id,
+              shareCents: Number(split.share_cents),
+            })),
+            idempotentReplay: true,
+          };
+        }
+      }
 
     // Verify the payer and every participant are active members.
     const requiredUserIds = [
@@ -179,16 +224,17 @@ export async function createExpense(
     // Insert the expense.
     const expenseResult = await client.query(
       `INSERT INTO expenses (
-         group_id,
-         paid_by,
-         created_by,
-         category_id,
-         amount_cents,
-         description,
-         split_method,
-         expense_date
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          group_id,
+          paid_by,
+          created_by,
+          category_id,
+          amount_cents,
+          description,
+          split_method,
+          expense_date,
+          idempotency_key
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
       [
         groupId,
@@ -199,6 +245,7 @@ export async function createExpense(
         input.description,
         input.splitMethod,
         input.expenseDate,
+        idempotencyKey ?? null,
       ]
     );
 
@@ -252,7 +299,9 @@ export async function createExpense(
 
     return {
       ...expense,
+      amount_cents: Number(expense.amount_cents),
       splits,
+      idempotentReplay: false,
     };
   } catch (error) {
     await client.query("ROLLBACK");
@@ -313,8 +362,8 @@ export async function getGroupExpenses(
        e.paid_by,
        payer.name AS payer_name,
        e.category_id,
-       c.name AS category_name,
-       COUNT(*) OVER() AS total_count
+       c.name AS category_name
+       
      FROM expenses e
      INNER JOIN users payer ON payer.id = e.paid_by
      INNER JOIN categories c
@@ -326,12 +375,17 @@ export async function getGroupExpenses(
     values
   );
 
-  const total = result.rows.length > 0
-    ? Number(result.rows[0].total_count)
-    : 0;
+  const countResult = await pool.query(
+  `SELECT COUNT(*)::int AS total
+   FROM expenses e
+   WHERE ${conditions.join(" AND ")}`,
+  values.slice(0, values.length - 2)
+);
+
+const total = Number(countResult.rows[0].total);
 
   return {
-    expenses: result.rows.map(({ total_count: _totalCount, ...expense }) => ({
+    expenses: result.rows.map((expense) => ({
       ...expense,
       amount_cents: Number(expense.amount_cents),
     })),
