@@ -392,7 +392,7 @@ const handleDeclineInvitation = async (invitationId: string) => {
 
 
         {/* Pending Invitations */}
-        <section className="mb-8 rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
+        <section className="mb-8 mt-8 rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
           <div className="mb-5 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="rounded-xl bg-indigo-100 p-3">

@@ -1,6 +1,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useAuth } from "../contexts/AuthContext";
 import {
   ArrowLeft,
   Users,
@@ -86,6 +87,31 @@ interface ExpenseDetailsResponse {
   };
 }
 
+interface GroupBalance {
+  userId: string;
+  name: string;
+  email: string;
+  totalPaidCents: number;
+  totalOwedCents: number;
+  netCents: number;
+}
+
+interface SettlementSuggestion {
+  fromUserId: string;
+  toUserId: string;
+  amountCents: number;
+}
+
+interface BalancesResponse {
+  success: boolean;
+  data: GroupBalance[];
+}
+
+interface SuggestionsResponse {
+  success: boolean;
+  data: SettlementSuggestion[];
+}
+
 interface Invitation {
   id: string;
   email: string;
@@ -122,7 +148,24 @@ interface CreateInvitationResponse {
   };
 }
 
+interface Settlement {
+  id: string;
+  groupId: string;
+  fromUserId: string;
+  fromUserName: string;
+  toUserId: string;
+  toUserName: string;
+  amountCents: number;
+  settledAt: string;
+}
+
+interface SettlementHistoryResponse {
+  success: boolean;
+  data: Settlement[];
+}
+
 export default function GroupDetails() {
+  const { user } = useAuth();
   const { groupId } = useParams<{ groupId: string }>();
 
   const [group, setGroup] = useState<Group | null>(null);
@@ -179,6 +222,11 @@ const [selectedExpense, setSelectedExpense] = useState<ExpenseDetailsResponse["e
 const [loadingExpenseDetails, setLoadingExpenseDetails] = useState(false);
 const [expenseDetailsError, setExpenseDetailsError] = useState("");
 
+const [balances, setBalances] = useState<GroupBalance[]>([]);
+const [suggestions, setSuggestions] = useState<SettlementSuggestion[]>([]);
+const [loadingBalances, setLoadingBalances] = useState(false);
+const [balanceError, setBalanceError] = useState("");
+
 const [splitMethod, setSplitMethod] = useState<
   "equal" | "percentage" | "exact"
 >("equal");
@@ -190,6 +238,15 @@ const [participantValues, setParticipantValues] = useState<
 
 const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
 const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
+
+const [settlementHistory, setSettlementHistory] = useState<Settlement[]>([]);
+const [loadingSettlements, setLoadingSettlements] = useState(false);
+const [settlementError, setSettlementError] = useState("");
+const [showSettlementForm, setShowSettlementForm] = useState(false);
+const [settlementRecipient, setSettlementRecipient] = useState("");
+const [settlementAmount, setSettlementAmount] = useState("");
+const [submittingSettlement, setSubmittingSettlement] = useState(false);
+const [settlementSuccess, setSettlementSuccess] = useState("");
 
 const openExpenseForm = () => {
   setExpenseDescription("");
@@ -249,6 +306,101 @@ const handleEditExpense = async (expenseId: string) => {
   }
 };
 
+const fetchBalances = useCallback(async () => {
+  if (!groupId) return;
+
+  try {
+    setLoadingBalances(true);
+    setBalanceError("");
+
+    const [balanceResponse, suggestionResponse] = await Promise.all([
+      apiRequest<BalancesResponse>(`/balances/${groupId}`),
+      apiRequest<SuggestionsResponse>(`/balances/${groupId}/suggestions`),
+    ]);
+
+    setBalances(balanceResponse.data);
+    setSuggestions(suggestionResponse.data);
+  } catch (err) {
+    setBalanceError(
+      err instanceof Error ? err.message : "Unable to load group balances."
+    );
+  } finally {
+    setLoadingBalances(false);
+  }
+}, [groupId]);
+
+const fetchSettlementHistory = useCallback(async () => {
+  if (!groupId) return;
+
+  try {
+    setLoadingSettlements(true);
+    setSettlementError("");
+
+    const response = await apiRequest<SettlementHistoryResponse>(
+      `/settlements/${groupId}`
+    );
+
+    setSettlementHistory(response.data);
+  } catch (err) {
+    setSettlementError(
+      err instanceof Error
+        ? err.message
+        : "Unable to load settlement history."
+    );
+  } finally {
+    setLoadingSettlements(false);
+  }
+}, [groupId]);
+
+const handleCreateSettlement = async (event: FormEvent<HTMLFormElement>) => {
+  event.preventDefault();
+
+  const amount = Number(settlementAmount);
+  const amountCents = Math.round(amount * 100);
+
+  if (
+    !settlementRecipient ||
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    !Number.isSafeInteger(amountCents)
+  ) {
+    setSettlementError("Enter a valid recipient and payment amount.");
+    return;
+  }
+
+  try {
+    setSubmittingSettlement(true);
+    setSettlementError("");
+    setSettlementSuccess("");
+
+    await apiRequest(`/settlements/${groupId}`, {
+      method: "POST",
+      body: JSON.stringify({
+        toUserId: settlementRecipient,
+        amountCents,
+      }),
+    });
+
+    setSettlementSuccess("Payment recorded successfully.");
+    setSettlementRecipient("");
+    setSettlementAmount("");
+    setShowSettlementForm(false);
+
+    await Promise.all([
+      fetchBalances(),
+      fetchSettlementHistory(),
+    ]);
+  } catch (err) {
+    setSettlementError(
+      err instanceof Error
+        ? err.message
+        : "Unable to record the payment."
+    );
+  } finally {
+    setSubmittingSettlement(false);
+  }
+};
+
 const handleDeleteExpense = async (expenseId: string) => {
   if (!groupId || deletingExpenseId) return;
 
@@ -267,6 +419,7 @@ const handleDeleteExpense = async (expenseId: string) => {
     });
 
     await fetchExpenses();
+    await fetchBalances();
   } catch (err) {
     setExpenseError(
       err instanceof Error ? err.message : "Unable to delete expense."
@@ -385,6 +538,7 @@ const handleCreateExpense = async (event: FormEvent<HTMLFormElement>) => {
     setShowExpenseForm(false);
     setExpensePage(1);
     await fetchExpenses();
+    await fetchBalances();
   } catch (err) {
     setExpenseError(
       err instanceof Error ? err.message : "Unable to create expense."
@@ -476,6 +630,7 @@ const handleUpdateExpense = async (
     setEditingExpenseId(null);
     setSuccess("");
     await fetchExpenses();
+    await fetchBalances();
   } catch (err) {
     setExpenseError(
       err instanceof Error ? err.message : "Unable to update expense."
@@ -614,6 +769,14 @@ const fetchCategories = useCallback(async () => {
 useEffect(() => {
   void fetchCategories();
 }, [fetchCategories]);
+
+useEffect(() => {
+  void fetchBalances();
+}, [fetchBalances]);
+
+useEffect(() => {
+  void fetchSettlementHistory();
+}, [fetchSettlementHistory]);
 
   const handleCreateInvitation = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1040,7 +1203,7 @@ const handleViewExpense = async (expenseId: string) => {
 
         {/* Category Management */}
           <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="mb-5 flex items-center justify-between">
+            <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-3">
                 <div className="rounded-xl bg-indigo-50 p-3 text-indigo-600">
                   <Tag size={20} />
@@ -1063,7 +1226,7 @@ const handleViewExpense = async (expenseId: string) => {
                     setCategorySuccess("");
                     setShowCategoryForm((previous) => !previous);
                   }}
-                  className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+                  className="flex w-fit items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700"
                 >
                   <Plus size={16} />
                   Add Category
@@ -1189,6 +1352,310 @@ const handleViewExpense = async (expenseId: string) => {
                         )}
                       </>
                     )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                Group Balances
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                See who has paid, who owes money and how to settle up.
+              </p>
+            </div>
+
+            {loadingBalances ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-slate-500">
+                <RefreshCw size={18} className="animate-spin" />
+                Loading balances...
+              </div>
+            ) : balanceError ? (
+              <p className="mt-5 rounded-xl bg-red-50 p-4 text-sm text-red-600 dark:bg-red-950/30 dark:text-red-400">
+                {balanceError}
+              </p>
+            ) : balances.length === 0 ? (
+              <p className="mt-5 rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500 dark:border-slate-700">
+                No group balances available yet. Add an expense to get started.
+              </p>
+            ) : (
+              <>
+                <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {balances.map((balance) => (
+                    <div
+                      key={balance.userId}
+                      className="rounded-xl border border-slate-200 p-4 dark:border-slate-700"
+                    >
+                      <h3 className="font-semibold text-slate-900 dark:text-white">
+                        {balance.name}
+                      </h3>
+
+                      <div className="mt-4 space-y-2 text-sm">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            Total paid
+                          </span>
+                          <span className="font-medium text-slate-900 dark:text-white">
+                            {new Intl.NumberFormat(undefined, {
+                              style: "currency",
+                              currency: group?.currency ?? "AUD",
+                            }).format(balance.totalPaidCents / 100)}
+                          </span>
+                        </div>
+
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            Total owed
+                          </span>
+                          <span className="font-medium text-slate-900 dark:text-white">
+                            {new Intl.NumberFormat(undefined, {
+                              style: "currency",
+                              currency: group?.currency ?? "AUD",
+                            }).format(balance.totalOwedCents / 100)}
+                          </span>
+                        </div>
+
+                        <div className="border-t border-slate-200 pt-3 dark:border-slate-700">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-slate-700 dark:text-slate-300">
+                              Net balance
+                            </span>
+                            <span
+                              className={`font-bold ${
+                                balance.netCents > 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : balance.netCents < 0
+                                    ? "text-red-600 dark:text-red-400"
+                                    : "text-slate-500"
+                              }`}
+                            >
+                              {balance.netCents > 0
+                                ? "+"
+                                : balance.netCents < 0
+                                  ? "-"
+                                  : ""}
+                              {new Intl.NumberFormat(undefined, {
+                                style: "currency",
+                                currency: group?.currency ?? "AUD",
+                              }).format(Math.abs(balance.netCents) / 100)}
+                            </span>
+                          </div>
+
+                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                            {balance.netCents > 0
+                              ? "Should receive money"
+                              : balance.netCents < 0
+                                ? "Needs to pay"
+                                : "All settled"}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-8">
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                    Suggested Settlements
+                  </h3>
+                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                    Suggested payments to settle outstanding group balances.
+                  </p>
+
+                  {suggestions.length === 0 ? (
+                    <p className="mt-4 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400">
+                      Everyone is settled up!
+                    </p>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {suggestions.map((suggestion, index) => {
+                        const fromMember = balances.find(
+                          (balance) => balance.userId === suggestion.fromUserId
+                        );
+                        const toMember = balances.find(
+                          (balance) => balance.userId === suggestion.toUserId
+                        );
+
+                        return (
+                          <div
+                            key={`${suggestion.fromUserId}-${suggestion.toUserId}-${index}`}
+                            className="flex flex-col gap-2 rounded-xl border border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-700"
+                          >
+                            <div className="text-sm text-slate-700 dark:text-slate-300">
+                              <span className="font-semibold">
+                                {fromMember?.name ?? "Unknown member"}
+                              </span>
+                              <span className="mx-2 text-slate-400">pays</span>
+                              <span className="font-semibold">
+                                {toMember?.name ?? "Unknown member"}
+                              </span>
+                            </div>
+
+                            <span className="text-lg font-bold text-indigo-600 dark:text-indigo-400">
+                              {new Intl.NumberFormat(undefined, {
+                                style: "currency",
+                                currency: group?.currency ?? "AUD",
+                              }).format(suggestion.amountCents / 100)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Settlement Form */}
+          <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+            <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                  Record a Payment
+                </h2>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  Record money you have paid to another group member.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSettlementForm((previous) => !previous);
+                  setSettlementError("");
+                  setSettlementSuccess("");
+                }}
+                className="w-fit rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700"
+              >
+                {showSettlementForm ? "Cancel" : "Record Payment"}
+              </button>
+            </div>
+
+            {settlementSuccess && (
+              <p className="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-700 dark:bg-green-900/20 dark:text-green-400">
+                {settlementSuccess}
+              </p>
+            )}
+
+            {settlementError && (
+              <p className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-400">
+                {settlementError}
+              </p>
+            )}
+
+            {showSettlementForm && (
+              <form
+                onSubmit={handleCreateSettlement}
+                className="grid grid-cols-1 gap-4 sm:grid-cols-2"
+              >
+                <div>
+                  <label className="mb-2 block text-sm font-medium text-slate-700 dark:text-slate-300">
+                    Paid To
+                  </label>
+
+                  <select
+                    value={settlementRecipient}
+                    onChange={(event) => setSettlementRecipient(event.target.value)}
+                    required
+                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:border-slate-600 dark:bg-slate-800 dark:text-white"
+                  >
+                    <option value="">Select a member</option>
+
+                    {balances
+                      .filter(
+                        (member) =>
+                          member.userId !== user?.id &&
+                          member.netCents > 0
+                      )
+                      .map((member) => (
+                        <option key={member.userId} value={member.userId}>
+                          {member.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-2 block text-sm font-medium text-slate-700 dark:text-slate-300">
+                    Amount ({group?.currency ?? "AUD"})
+                  </label>
+
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={settlementAmount}
+                    onChange={(event) => setSettlementAmount(event.target.value)}
+                    placeholder="0.00"
+                    required
+                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:border-slate-600 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={submittingSettlement}
+                    className="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {submittingSettlement ? "Recording..." : "Confirm Payment"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+
+          {/* Settlement History */}
+          <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+            <div className="mb-5">
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                Settlement History
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Payments recorded between group members.
+              </p>
+            </div>
+
+            {loadingSettlements ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Loading settlement history...
+              </p>
+            ) : settlementHistory.length === 0 ? (
+              <div className="py-8 text-center">
+                <Wallet className="mx-auto mb-3 h-8 w-8 text-slate-400" />
+                <p className="font-medium text-slate-700 dark:text-slate-300">
+                  No payments recorded yet
+                </p>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  Recorded payments will appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-700">
+                {settlementHistory.map((settlement) => (
+                  <div
+                    key={settlement.id}
+                    className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div>
+                      <p className="text-sm font-medium text-slate-900 dark:text-white">
+                        {settlement.fromUserName} paid {settlement.toUserName}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        {new Date(settlement.settledAt).toLocaleDateString()}
+                      </p>
+                    </div>
+
+                    <p className="text-base font-semibold text-green-600 dark:text-green-400">
+                      {(settlement.amountCents / 100).toLocaleString(undefined, {
+                        style: "currency",
+                        currency: group?.currency ?? "AUD",
+                      })}
+                    </p>
                   </div>
                 ))}
               </div>
@@ -1453,7 +1920,7 @@ const handleViewExpense = async (expenseId: string) => {
         </section>
 
         {isOwner && (
-          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <section className="mt -8 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 px-6 py-5">
               <h2 className="text-lg font-bold text-slate-900">
                 Pending Invitations

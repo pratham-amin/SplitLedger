@@ -34,19 +34,19 @@ export async function getGroupBalances(
     ),
     received AS (
       SELECT
-        s.to_user_id AS user_id,
+        s.to_user AS user_id,
         SUM(s.amount_cents)::BIGINT AS total_received
       FROM settlements s
       WHERE s.group_id = $1
-      GROUP BY s.to_user_id
+      GROUP BY s.to_user
     ),
     sent AS (
       SELECT
-        s.from_user_id AS user_id,
+        s.from_user AS user_id,
         SUM(s.amount_cents)::BIGINT AS total_sent
       FROM settlements s
       WHERE s.group_id = $1
-      GROUP BY s.from_user_id
+      GROUP BY s.from_user
     )
     SELECT
       u.id AS "userId",

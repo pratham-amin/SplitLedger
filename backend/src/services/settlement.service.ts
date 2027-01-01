@@ -58,16 +58,16 @@ export async function createSettlement(
         GROUP BY es.user_id
       ),
       received AS (
-        SELECT to_user_id AS user_id, SUM(amount_cents) AS total
+        SELECT to_user AS user_id, SUM(amount_cents) AS total
         FROM settlements
         WHERE group_id = $1
-        GROUP BY to_user_id
+        GROUP BY to_user
       ),
       sent AS (
-        SELECT from_user_id AS user_id, SUM(amount_cents) AS total
+        SELECT from_user AS user_id, SUM(amount_cents) AS total
         FROM settlements
         WHERE group_id = $1
-        GROUP BY from_user_id
+        GROUP BY from_user
       )
       SELECT
         gm.user_id AS "userId",
@@ -123,8 +123,8 @@ export async function createSettlement(
       `
       INSERT INTO settlements (
         group_id,
-        from_user_id,
-        to_user_id,
+        from_user,
+        to_user,
         amount_cents,
         created_by,
         settled_at
@@ -133,8 +133,8 @@ export async function createSettlement(
       RETURNING
         id,
         group_id AS "groupId",
-        from_user_id AS "fromUserId",
-        to_user_id AS "toUserId",
+        from_user AS "fromUserId",
+        to_user AS "toUserId",
         amount_cents::TEXT AS "amountCents",
         settled_at AS "settledAt"
       `,
@@ -192,15 +192,15 @@ export async function getSettlementHistory(groupId: string) {
     SELECT
       s.id,
       s.group_id AS "groupId",
-      s.from_user_id AS "fromUserId",
+      s.from_user AS "fromUserId",
       payer.name AS "fromUserName",
-      s.to_user_id AS "toUserId",
+      s.to_user AS "toUserId",
       recipient.name AS "toUserName",
       s.amount_cents::TEXT AS "amountCents",
       s.settled_at AS "settledAt"
     FROM settlements s
-    JOIN users payer ON payer.id = s.from_user_id
-    JOIN users recipient ON recipient.id = s.to_user_id
+    JOIN users payer ON payer.id = s.from_user
+    JOIN users recipient ON recipient.id = s.to_user
     WHERE s.group_id = $1
     ORDER BY s.settled_at DESC
     `,
